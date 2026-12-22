@@ -1,0 +1,16 @@
+[theme]
+base = "dark"
+backgroundColor = "#12151B"
+secondaryBackgroundColor = "#1B1F27"
+textColor = "#E6E8EC"
+primaryColor = "#1D91C0"
+borderColor = "#2A303C"
+dataframeHeaderBackgroundColor = "#1B1F27"
+baseRadius = "6px"
+font = "sans serif"
+
+[browser]
+gatherUsageStats = false
+
+[server]
+headless = true

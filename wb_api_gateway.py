@@ -1,0 +1,609 @@
+import os
+import random
+import sqlite3
+import threading
+import time
+import uuid
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
+from typing import Optional
+
+import uvicorn
+from fastapi import FastAPI, Query
+
+def _resolve_db_path() -> str:
+    env = os.environ.get("WB_DB_PATH")
+    if env:
+        return env
+    here = os.path.dirname(os.path.abspath(__file__))
+    if os.access(here, os.W_OK):
+        return os.path.join(here, "wb_data.db")
+    return os.path.join("/tmp", "wb_data.db")
+
+
+DB_PATH = _resolve_db_path()
+API_PORT = int(os.environ.get("API_PORT", "8000"))
+
+WAREHOUSES = [
+    "Коледино",
+    "Электросталь",
+    "Казань",
+    "Краснодар",
+    "Санкт-Петербург Уткина Заводь",
+    "Екатеринбург",
+]
+
+WAREHOUSE_WEIGHTS = [0.30, 0.24, 0.16, 0.12, 0.10, 0.08]
+
+# 24 реалистичных псевдо-артикула (структура и категории как в реальных выгрузках WB)
+# (supplierArticle, nmId, brand, subject, base_price, discount_pct, daily_demand, buyout_rate, low_stock_flag)
+CATALOG = [
+    ("VL-SR01", 281580101, "VERA LAB", "Сыворотки", 920.0, 35, 11.0, 0.91, False),
+    ("VL-SR02", 281580102, "VERA LAB", "Сыворотки", 840.0, 32, 8.5, 0.90, True),
+    ("VL-SR03", 281580103, "VERA LAB", "Сыворотки", 1180.0, 38, 6.0, 0.88, False),
+    ("VL-PL01", 188377201, "VERA LAB", "Пилинг", 790.0, 30, 12.5, 0.93, False),
+    ("VL-PL02", 188377202, "VERA LAB", "Пилинг", 860.0, 34, 7.2, 0.91, True),
+    ("VL-SK01", 190060301, "VERA LAB", "Скрабы", 750.0, 28, 9.0, 0.92, False),
+    ("VL-MK01", 246487401, "VERA LAB", "Маски косметические", 1290.0, 40, 5.8, 0.87, False),
+    ("VL-TN01", 162699501, "VERA LAB", "Тоники", 680.0, 26, 8.0, 0.93, False),
+
+    ("NC-CR01", 370268601, "NORDIC CARE", "Кремы", 990.0, 36, 10.5, 0.89, True),
+    ("NC-CR02", 370268602, "NORDIC CARE", "Кремы", 1350.0, 42, 6.8, 0.86, False),
+    ("NC-CR03", 370268603, "NORDIC CARE", "Кремы", 820.0, 30, 7.5, 0.90, False),
+    ("NC-MK01", 390778701, "NORDIC CARE", "Маски косметические", 910.0, 35, 9.2, 0.89, False),
+    ("NC-MK02", 390778702, "NORDIC CARE", "Маски косметические", 780.0, 31, 6.4, 0.85, True),
+    ("NC-SR01", 338597801, "NORDIC CARE", "Сыворотки", 1050.0, 37, 8.2, 0.88, False),
+    ("NC-TN01", 362699901, "NORDIC CARE", "Тоники", 640.0, 25, 5.5, 0.92, False),
+    ("NC-SK01", 390060902, "NORDIC CARE", "Скрабы", 710.0, 29, 4.8, 0.90, False),
+
+    ("SS-CR01", 440318101, "SOLA SKIN", "Кремы", 1490.0, 44, 7.0, 0.84, False),
+    ("SS-CR02", 440318102, "SOLA SKIN", "Кремы", 1120.0, 38, 9.6, 0.87, True),
+    ("SS-SR01", 492437201, "SOLA SKIN", "Сыворотки", 1240.0, 40, 6.5, 0.86, False),
+    ("SS-PL01", 468800301, "SOLA SKIN", "Пилинг", 890.0, 33, 8.8, 0.92, False),
+    ("SS-MK01", 490778401, "SOLA SKIN", "Маски косметические", 1020.0, 36, 5.2, 0.83, False),
+    ("SS-SK01", 490060501, "SOLA SKIN", "Скрабы", 690.0, 27, 6.1, 0.91, True),
+    ("SS-TN01", 462699601, "SOLA SKIN", "Тоники", 620.0, 24, 4.5, 0.94, False),
+    ("SS-PL02", 468800701, "SOLA SKIN", "Пилинг", 950.0, 35, 3.9, 0.89, False),
+]
+
+CATALOG_BY_NM = {item[1]: item for item in CATALOG}
+
+_db_lock = threading.Lock()
+_stop_event = threading.Event()
+_started_at = time.time()
+
+
+def get_conn() -> sqlite3.Connection:
+    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db() -> None:
+    with _db_lock:
+        conn = get_conn()
+        cur = conn.cursor()
+        cur.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS orders (
+                srid TEXT PRIMARY KEY,
+                date TEXT NOT NULL,
+                lastChangeDate TEXT NOT NULL,
+                warehouseName TEXT NOT NULL,
+                supplierArticle TEXT NOT NULL,
+                nmId INTEGER NOT NULL,
+                brand TEXT NOT NULL,
+                subject TEXT NOT NULL,
+                totalPrice REAL NOT NULL,
+                discountPercent INTEGER NOT NULL,
+                finishedPrice REAL NOT NULL,
+                isCancel INTEGER NOT NULL DEFAULT 0,
+                cancelDate TEXT NOT NULL DEFAULT '0001-01-01T00:00:00'
+            );
+
+            CREATE TABLE IF NOT EXISTS sales (
+                saleID TEXT PRIMARY KEY,
+                srid TEXT NOT NULL,
+                date TEXT NOT NULL,
+                lastChangeDate TEXT NOT NULL,
+                warehouseName TEXT NOT NULL,
+                supplierArticle TEXT NOT NULL,
+                nmId INTEGER NOT NULL,
+                brand TEXT NOT NULL,
+                subject TEXT NOT NULL,
+                finishedPrice REAL NOT NULL,
+                forPay REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS stocks (
+                nmId INTEGER NOT NULL,
+                warehouseName TEXT NOT NULL,
+                lastChangeDate TEXT NOT NULL,
+                supplierArticle TEXT NOT NULL,
+                brand TEXT NOT NULL,
+                subject TEXT NOT NULL,
+                quantity INTEGER NOT NULL,
+                inWayToClient INTEGER NOT NULL,
+                inWayFromClient INTEGER NOT NULL,
+                quantityFull INTEGER NOT NULL,
+                Price REAL NOT NULL,
+                Discount INTEGER NOT NULL,
+                PRIMARY KEY (nmId, warehouseName)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_orders_date ON orders(date);
+            CREATE INDEX IF NOT EXISTS idx_orders_nm ON orders(nmId);
+            CREATE INDEX IF NOT EXISTS idx_sales_date ON sales(date);
+            CREATE INDEX IF NOT EXISTS idx_sales_nm ON sales(nmId);
+            """
+        )
+        conn.commit()
+        conn.close()
+
+
+def _make_srid() -> str:
+    return f"wb.{uuid.uuid4().hex[:18]}"
+
+
+def _make_sale_id() -> str:
+    return f"S{random.randint(1000000000, 9999999999)}"
+
+
+def _iso(dt: datetime) -> str:
+    return dt.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def seed_if_empty() -> None:
+    with _db_lock:
+        conn = get_conn()
+        cur = conn.cursor()
+        count = cur.execute("SELECT COUNT(*) FROM orders").fetchone()[0]
+        if count > 0:
+            conn.close()
+            return
+
+        rng = random.Random(42)
+        now = datetime.now().replace(microsecond=0)
+        start_day = (now - timedelta(days=29)).replace(hour=0, minute=0, second=0)
+
+        orders_rows = []
+        sales_rows = []
+        in_way_counts: dict[tuple[int, str], int] = {}
+
+        for day_offset in range(30):
+            day_dt = start_day + timedelta(days=day_offset)
+            # Небольшая сезонность по дням недели (пт-вс чуть выше)
+            dow_mult = 1.15 if day_dt.weekday() in (4, 5, 6) else 0.95
+            is_today = day_dt.date() == now.date()
+            max_sec = max(60, int((now - day_dt).total_seconds())) if is_today else 86399
+
+            for item in CATALOG:
+                art, nm_id, brand, subject, base_price, disc, daily_demand, buyout_rate, _ = item
+                expected = daily_demand * dow_mult * (max_sec / 86400.0)
+                n_orders = max(0, int(rng.gauss(expected, max(1.0, expected * 0.28)) + 0.5))
+
+                for _ in range(n_orders):
+                    sec = rng.randint(0, max_sec)
+                    order_dt = day_dt + timedelta(seconds=sec)
+                    wh = rng.choices(WAREHOUSES, weights=WAREHOUSE_WEIGHTS, k=1)[0]
+
+                    # Небольшие колебания скидки +/- 2%
+                    cur_disc = max(10, min(60, disc + rng.choice([-2, 0, 0, 2])))
+                    finished = round(base_price * (1 - cur_disc / 100.0), 2)
+                    srid = f"wb.{rng.getrandbits(72):018x}"
+
+                    age_hours = (now - order_dt).total_seconds() / 3600.0
+                    is_cancel = 0
+                    cancel_date = "0001-01-01T00:00:00"
+                    last_change = order_dt
+
+                    delay_h = rng.randint(24, 60)
+                    if order_dt + timedelta(hours=delay_h) <= now:
+                        # Заказ уже доехал до ПВЗ и завершился выкупом или отменой
+                        if rng.random() < buyout_rate:
+                            sale_dt = order_dt + timedelta(hours=delay_h)
+                            last_change = sale_dt
+                            for_pay = round(finished * rng.uniform(0.76, 0.82), 2)
+                            sales_rows.append(
+                                (
+                                    f"S{rng.randint(1000000000, 9999999999)}",
+                                    srid,
+                                    _iso(sale_dt),
+                                    _iso(sale_dt),
+                                    wh,
+                                    art,
+                                    nm_id,
+                                    brand,
+                                    subject,
+                                    finished,
+                                    for_pay,
+                                )
+                            )
+                        else:
+                            is_cancel = 1
+                            c_dt = min(now, order_dt + timedelta(hours=rng.randint(2, delay_h)))
+                            cancel_date = _iso(c_dt)
+                            last_change = c_dt
+                    else:
+                        # Часть свежих заказов уже выкупили/отменили, часть ещё в пути
+                        roll = rng.random()
+                        if age_hours > 8 and roll < 0.35:
+                            sale_dt = min(now, order_dt + timedelta(hours=rng.uniform(4, age_hours)))
+                            last_change = sale_dt
+                            for_pay = round(finished * rng.uniform(0.76, 0.82), 2)
+                            sales_rows.append(
+                                (
+                                    f"S{rng.randint(1000000000, 9999999999)}",
+                                    srid,
+                                    _iso(sale_dt),
+                                    _iso(sale_dt),
+                                    wh,
+                                    art,
+                                    nm_id,
+                                    brand,
+                                    subject,
+                                    finished,
+                                    for_pay,
+                                )
+                            )
+                        elif roll < 0.06:
+                            is_cancel = 1
+                            c_dt = min(now, order_dt + timedelta(minutes=rng.randint(15, 180)))
+                            cancel_date = _iso(c_dt)
+                            last_change = c_dt
+                        else:
+                            in_way_counts[(nm_id, wh)] = in_way_counts.get((nm_id, wh), 0) + 1
+
+                    orders_rows.append(
+                        (
+                            srid,
+                            _iso(order_dt),
+                            _iso(last_change),
+                            wh,
+                            art,
+                            nm_id,
+                            brand,
+                            subject,
+                            base_price,
+                            cur_disc,
+                            finished,
+                            is_cancel,
+                            cancel_date,
+                        )
+                    )
+
+        # Генерируем остатки по складам: для части артикулов специально мало (< 5 дней продаж)
+        stocks_rows = []
+        now_iso = _iso(now)
+        for item in CATALOG:
+            art, nm_id, brand, subject, base_price, disc, daily_demand, _, low_stock = item
+            target_days = rng.uniform(1.6, 4.3) if low_stock else rng.uniform(10.0, 32.0)
+            total_qty = max(4, int(round(daily_demand * target_days)))
+            active_whs = WAREHOUSES[:4] if daily_demand >= 7 else WAREHOUSES[:3]
+            weights = WAREHOUSE_WEIGHTS[: len(active_whs)]
+            w_sum = sum(weights)
+
+            remaining = total_qty
+            for idx, wh in enumerate(active_whs):
+                if idx == len(active_whs) - 1:
+                    qty = max(0, remaining)
+                else:
+                    qty = max(0, int(round(total_qty * (weights[idx] / w_sum))))
+                    remaining -= qty
+                in_way_to = in_way_counts.get((nm_id, wh), rng.randint(1, 5))
+                in_way_from = rng.randint(0, 2)
+                qty_full = qty + in_way_to + in_way_from
+                stocks_rows.append(
+                    (
+                        nm_id,
+                        wh,
+                        now_iso,
+                        art,
+                        brand,
+                        subject,
+                        qty,
+                        in_way_to,
+                        in_way_from,
+                        qty_full,
+                        base_price,
+                        disc,
+                    )
+                )
+
+        cur.executemany(
+            """
+            INSERT OR IGNORE INTO orders (
+                srid, date, lastChangeDate, warehouseName, supplierArticle, nmId,
+                brand, subject, totalPrice, discountPercent, finishedPrice, isCancel, cancelDate
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            orders_rows,
+        )
+        cur.executemany(
+            """
+            INSERT OR IGNORE INTO sales (
+                saleID, srid, date, lastChangeDate, warehouseName, supplierArticle,
+                nmId, brand, subject, finishedPrice, forPay
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            sales_rows,
+        )
+        cur.executemany(
+            """
+            INSERT OR REPLACE INTO stocks (
+                nmId, warehouseName, lastChangeDate, supplierArticle, brand, subject,
+                quantity, inWayToClient, inWayFromClient, quantityFull, Price, Discount
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            stocks_rows,
+        )
+        conn.commit()
+        conn.close()
+
+
+def _generate_live_events() -> None:
+    """Каждые 3–5 секунд добавляет 1–2 новых события (заказ, выкуп или отмена) и обновляет остаток."""
+    while not _stop_event.is_set():
+        time.sleep(random.uniform(3.0, 5.0))
+        if _stop_event.is_set():
+            break
+
+        now = datetime.now().replace(microsecond=0)
+        now_iso = _iso(now)
+        n_events = random.choice([1, 1, 2])
+
+        with _db_lock:
+            conn = get_conn()
+            cur = conn.cursor()
+            try:
+                for _ in range(n_events):
+                    event_type = random.choices(["order", "sale", "cancel"], weights=[0.52, 0.40, 0.08], k=1)[0]
+
+                    if event_type == "order":
+                        item = random.choices(CATALOG, weights=[c[6] for c in CATALOG], k=1)[0]
+                        art, nm_id, brand, subject, base_price, disc, _, _, _ = item
+                        wh_row = cur.execute(
+                            "SELECT warehouseName, quantity, inWayToClient, inWayFromClient FROM stocks WHERE nmId = ? AND quantity > 0 ORDER BY quantity DESC LIMIT 1",
+                            (nm_id,),
+                        ).fetchone()
+                        wh = wh_row["warehouseName"] if wh_row else random.choices(WAREHOUSES, weights=WAREHOUSE_WEIGHTS, k=1)[0]
+                        finished = round(base_price * (1 - disc / 100.0), 2)
+                        srid = _make_srid()
+
+                        cur.execute(
+                            """
+                            INSERT INTO orders (
+                                srid, date, lastChangeDate, warehouseName, supplierArticle, nmId,
+                                brand, subject, totalPrice, discountPercent, finishedPrice, isCancel, cancelDate
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '0001-01-01T00:00:00')
+                            """,
+                            (srid, now_iso, now_iso, wh, art, nm_id, brand, subject, base_price, disc, finished),
+                        )
+
+                        if wh_row:
+                            new_qty = max(0, wh_row["quantity"] - 1)
+                            new_to = wh_row["inWayToClient"] + 1
+                            new_full = new_qty + new_to + wh_row["inWayFromClient"]
+                            cur.execute(
+                                """
+                                UPDATE stocks
+                                SET quantity = ?, inWayToClient = ?, quantityFull = ?, lastChangeDate = ?
+                                WHERE nmId = ? AND warehouseName = ?
+                                """,
+                                (new_qty, new_to, new_full, now_iso, nm_id, wh),
+                            )
+
+                    elif event_type == "sale":
+                        # Выкуп одного из недавних незакрытых заказов
+                        pending = cur.execute(
+                            """
+                            SELECT o.srid, o.warehouseName, o.supplierArticle, o.nmId, o.brand, o.subject, o.finishedPrice
+                            FROM orders o
+                            LEFT JOIN sales s ON s.srid = o.srid
+                            WHERE o.isCancel = 0 AND s.srid IS NULL
+                            ORDER BY o.date DESC
+                            LIMIT 40
+                            """
+                        ).fetchall()
+                        if pending:
+                            row = random.choice(pending)
+                            for_pay = round(row["finishedPrice"] * random.uniform(0.76, 0.82), 2)
+                            cur.execute(
+                                """
+                                INSERT OR IGNORE INTO sales (
+                                    saleID, srid, date, lastChangeDate, warehouseName, supplierArticle,
+                                    nmId, brand, subject, finishedPrice, forPay
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                """,
+                                (
+                                    _make_sale_id(),
+                                    row["srid"],
+                                    now_iso,
+                                    now_iso,
+                                    row["warehouseName"],
+                                    row["supplierArticle"],
+                                    row["nmId"],
+                                    row["brand"],
+                                    row["subject"],
+                                    row["finishedPrice"],
+                                    for_pay,
+                                ),
+                            )
+                            cur.execute("UPDATE orders SET lastChangeDate = ? WHERE srid = ?", (now_iso, row["srid"]))
+                            cur.execute(
+                                """
+                                UPDATE stocks
+                                SET inWayToClient = MAX(0, inWayToClient - 1),
+                                    quantityFull = MAX(0, quantity + MAX(0, inWayToClient - 1) + inWayFromClient),
+                                    lastChangeDate = ?
+                                WHERE nmId = ? AND warehouseName = ?
+                                """,
+                                (now_iso, row["nmId"], row["warehouseName"]),
+                            )
+
+                    else:
+                        # Отмена одного из свежих незакрытых заказов
+                        pending = cur.execute(
+                            """
+                            SELECT o.srid, o.warehouseName, o.nmId
+                            FROM orders o
+                            LEFT JOIN sales s ON s.srid = o.srid
+                            WHERE o.isCancel = 0 AND s.srid IS NULL
+                            ORDER BY o.date DESC
+                            LIMIT 30
+                            """
+                        ).fetchall()
+                        if pending:
+                            row = random.choice(pending)
+                            cur.execute(
+                                "UPDATE orders SET isCancel = 1, cancelDate = ?, lastChangeDate = ? WHERE srid = ?",
+                                (now_iso, now_iso, row["srid"]),
+                            )
+                            cur.execute(
+                                """
+                                UPDATE stocks
+                                SET inWayToClient = MAX(0, inWayToClient - 1),
+                                    inWayFromClient = inWayFromClient + 1,
+                                    quantityFull = quantity + MAX(0, inWayToClient - 1) + inWayFromClient + 1,
+                                    lastChangeDate = ?
+                                WHERE nmId = ? AND warehouseName = ?
+                                """,
+                                (now_iso, row["nmId"], row["warehouseName"]),
+                            )
+
+                conn.commit()
+            finally:
+                conn.close()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_db()
+    seed_if_empty()
+    _stop_event.clear()
+    worker = threading.Thread(target=_generate_live_events, daemon=True)
+    worker.start()
+    yield
+    _stop_event.set()
+
+
+app = FastAPI(title="WB Local Statistics API Gateway", version="1.0.0", lifespan=lifespan)
+
+
+@app.get("/api/health")
+def health():
+    with _db_lock:
+        conn = get_conn()
+        cur = conn.cursor()
+        orders_cnt = cur.execute("SELECT COUNT(*) FROM orders").fetchone()[0]
+        sales_cnt = cur.execute("SELECT COUNT(*) FROM sales").fetchone()[0]
+        stocks_cnt = cur.execute("SELECT COUNT(*) FROM stocks").fetchone()[0]
+        last_order = cur.execute("SELECT MAX(lastChangeDate) FROM orders").fetchone()[0]
+        last_sale = cur.execute("SELECT MAX(lastChangeDate) FROM sales").fetchone()[0]
+        conn.close()
+    last_event = max(filter(None, [last_order, last_sale]), default=None)
+    return {
+        "status": "ok",
+        "orders_count": orders_cnt,
+        "sales_count": sales_cnt,
+        "stocks_count": stocks_cnt,
+        "last_event_at": last_event,
+        "uptime_sec": int(time.time() - _started_at),
+    }
+
+
+@app.get("/api/v1/supplier/orders")
+def get_orders(dateFrom: Optional[str] = Query(default=None)):
+    with _db_lock:
+        conn = get_conn()
+        cur = conn.cursor()
+        if dateFrom:
+            rows = cur.execute(
+                """
+                SELECT date, lastChangeDate, warehouseName, supplierArticle, nmId, brand, subject,
+                       totalPrice, discountPercent, finishedPrice, isCancel, cancelDate, srid
+                FROM orders
+                WHERE date >= ?
+                ORDER BY date ASC
+                """,
+                (dateFrom,),
+            ).fetchall()
+        else:
+            rows = cur.execute(
+                """
+                SELECT date, lastChangeDate, warehouseName, supplierArticle, nmId, brand, subject,
+                       totalPrice, discountPercent, finishedPrice, isCancel, cancelDate, srid
+                FROM orders
+                ORDER BY date ASC
+                """
+            ).fetchall()
+        conn.close()
+
+    result = []
+    for r in rows:
+        d = dict(r)
+        d["isCancel"] = bool(d["isCancel"])
+        result.append(d)
+    return result
+
+
+@app.get("/api/v1/supplier/sales")
+def get_sales(dateFrom: Optional[str] = Query(default=None)):
+    with _db_lock:
+        conn = get_conn()
+        cur = conn.cursor()
+        if dateFrom:
+            rows = cur.execute(
+                """
+                SELECT date, lastChangeDate, warehouseName, supplierArticle, nmId, brand, subject,
+                       finishedPrice, forPay, saleID, srid
+                FROM sales
+                WHERE date >= ?
+                ORDER BY date ASC
+                """,
+                (dateFrom,),
+            ).fetchall()
+        else:
+            rows = cur.execute(
+                """
+                SELECT date, lastChangeDate, warehouseName, supplierArticle, nmId, brand, subject,
+                       finishedPrice, forPay, saleID, srid
+                FROM sales
+                ORDER BY date ASC
+                """
+            ).fetchall()
+        conn.close()
+    return [dict(r) for r in rows]
+
+
+@app.get("/api/v1/supplier/stocks")
+def get_stocks(dateFrom: Optional[str] = Query(default=None)):
+    with _db_lock:
+        conn = get_conn()
+        cur = conn.cursor()
+        if dateFrom:
+            rows = cur.execute(
+                """
+                SELECT lastChangeDate, warehouseName, supplierArticle, nmId, brand, subject,
+                       quantity, inWayToClient, inWayFromClient, quantityFull, Price, Discount
+                FROM stocks
+                WHERE lastChangeDate >= ?
+                ORDER BY nmId ASC, warehouseName ASC
+                """,
+                (dateFrom,),
+            ).fetchall()
+        else:
+            rows = cur.execute(
+                """
+                SELECT lastChangeDate, warehouseName, supplierArticle, nmId, brand, subject,
+                       quantity, inWayToClient, inWayFromClient, quantityFull, Price, Discount
+                FROM stocks
+                ORDER BY nmId ASC, warehouseName ASC
+                """
+            ).fetchall()
+        conn.close()
+    return [dict(r) for r in rows]
+
+
+if __name__ == "__main__":
+    uvicorn.run(app, host="127.0.0.1", port=API_PORT, log_level="warning")
