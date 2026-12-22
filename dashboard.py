@@ -9,7 +9,7 @@ import streamlit as st
 API_BASE_URL = os.environ.get("WB_API_URL", "http://127.0.0.1:8000").rstrip("/")
 WB_API_TOKEN = os.environ.get("WB_API_TOKEN", "")
 
-st.set_page_config(page_title="Мониторинг продаж Wildberries", layout="wide", initial_sidebar_state="collapsed")
+st.set_page_config(page_title="WB Монитор", layout="wide", initial_sidebar_state="collapsed")
 
 
 def _is_local_api(url: str) -> bool:
@@ -195,7 +195,7 @@ def base_layout(fig, height, **kw):
 # --- Шапка: название, мета, автообновление и кнопка ---
 top_l, top_r1, top_r2 = st.columns([5.6, 1.45, 0.85], vertical_alignment="center")
 with top_l:
-    st.markdown('<div class="wb-title">Мониторинг продаж Wildberries</div>', unsafe_allow_html=True)
+    st.markdown('<div class="wb-title">WB Монитор</div>', unsafe_allow_html=True)
 with top_r1:
     auto_refresh = st.checkbox("Автообновление (5 сек)", value=True)
 with top_r2:

@@ -520,7 +520,7 @@ async def lifespan(_app: FastAPI):
     _stop_event.set()
 
 
-app = FastAPI(title="WB Local Statistics API Gateway", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="WB Монитор — локальный API шлюз", version="1.0.0", lifespan=lifespan)
 
 
 @app.get("/api/health")
