@@ -221,7 +221,7 @@ with f3:
 with f4:
     sel_warehouse = st.selectbox("Склад", ["Все"] + warehouses_all)
 with f5:
-    search_query = st.text_input("Артикул / nmId", placeholder="Например, VL-SR01 или 281580")
+    search_query = st.text_input("Артикул / nmId", placeholder="Например, VX-GAN65 или 512340")
 
 
 def apply_filters(df: pd.DataFrame) -> pd.DataFrame:

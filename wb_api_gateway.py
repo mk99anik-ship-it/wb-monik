@@ -22,6 +22,7 @@ def _resolve_db_path() -> str:
 
 
 DB_PATH = _resolve_db_path()
+CATALOG_VERSION = "accessories-v1"
 API_PORT = int(os.environ.get("API_PORT", "8000"))
 
 WAREHOUSES = [
@@ -38,32 +39,33 @@ WAREHOUSE_WEIGHTS = [0.30, 0.24, 0.16, 0.12, 0.10, 0.08]
 # 24 реалистичных псевдо-артикула (структура и категории как в реальных выгрузках WB)
 # (supplierArticle, nmId, brand, subject, base_price, discount_pct, daily_demand, buyout_rate, low_stock_flag)
 CATALOG = [
-    ("VL-SR01", 281580101, "VERA LAB", "Сыворотки", 920.0, 35, 11.0, 0.91, False),
-    ("VL-SR02", 281580102, "VERA LAB", "Сыворотки", 840.0, 32, 8.5, 0.90, True),
-    ("VL-SR03", 281580103, "VERA LAB", "Сыворотки", 1180.0, 38, 6.0, 0.88, False),
-    ("VL-PL01", 188377201, "VERA LAB", "Пилинг", 790.0, 30, 12.5, 0.93, False),
-    ("VL-PL02", 188377202, "VERA LAB", "Пилинг", 860.0, 34, 7.2, 0.91, True),
-    ("VL-SK01", 190060301, "VERA LAB", "Скрабы", 750.0, 28, 9.0, 0.92, False),
-    ("VL-MK01", 246487401, "VERA LAB", "Маски косметические", 1290.0, 40, 5.8, 0.87, False),
-    ("VL-TN01", 162699501, "VERA LAB", "Тоники", 680.0, 26, 8.0, 0.93, False),
-
-    ("NC-CR01", 370268601, "NORDIC CARE", "Кремы", 990.0, 36, 10.5, 0.89, True),
-    ("NC-CR02", 370268602, "NORDIC CARE", "Кремы", 1350.0, 42, 6.8, 0.86, False),
-    ("NC-CR03", 370268603, "NORDIC CARE", "Кремы", 820.0, 30, 7.5, 0.90, False),
-    ("NC-MK01", 390778701, "NORDIC CARE", "Маски косметические", 910.0, 35, 9.2, 0.89, False),
-    ("NC-MK02", 390778702, "NORDIC CARE", "Маски косметические", 780.0, 31, 6.4, 0.85, True),
-    ("NC-SR01", 338597801, "NORDIC CARE", "Сыворотки", 1050.0, 37, 8.2, 0.88, False),
-    ("NC-TN01", 362699901, "NORDIC CARE", "Тоники", 640.0, 25, 5.5, 0.92, False),
-    ("NC-SK01", 390060902, "NORDIC CARE", "Скрабы", 710.0, 29, 4.8, 0.90, False),
-
-    ("SS-CR01", 440318101, "SOLA SKIN", "Кремы", 1490.0, 44, 7.0, 0.84, False),
-    ("SS-CR02", 440318102, "SOLA SKIN", "Кремы", 1120.0, 38, 9.6, 0.87, True),
-    ("SS-SR01", 492437201, "SOLA SKIN", "Сыворотки", 1240.0, 40, 6.5, 0.86, False),
-    ("SS-PL01", 468800301, "SOLA SKIN", "Пилинг", 890.0, 33, 8.8, 0.92, False),
-    ("SS-MK01", 490778401, "SOLA SKIN", "Маски косметические", 1020.0, 36, 5.2, 0.83, False),
-    ("SS-SK01", 490060501, "SOLA SKIN", "Скрабы", 690.0, 27, 6.1, 0.91, True),
-    ("SS-TN01", 462699601, "SOLA SKIN", "Тоники", 620.0, 24, 4.5, 0.94, False),
-    ("SS-PL02", 468800701, "SOLA SKIN", "Пилинг", 950.0, 35, 3.9, 0.89, False),
+    # VOLTIX: зарядки, кабели, повербанки
+    ("VX-GAN65", 512340101, "VOLTIX", "Зарядные устройства", 2490.0, 30, 9.5, 0.93, False),
+    ("VX-GAN30", 512340102, "VOLTIX", "Зарядные устройства", 1590.0, 28, 12.0, 0.94, True),
+    ("VX-CC100", 512340201, "VOLTIX", "Кабели", 690.0, 25, 18.0, 0.95, False),
+    ("VX-CL2M", 512340202, "VOLTIX", "Кабели", 590.0, 22, 15.5, 0.94, False),
+    ("VX-PB10", 512340301, "VOLTIX", "Повербанки", 2390.0, 27, 7.5, 0.91, False),
+    ("VX-PB20", 512340302, "VOLTIX", "Повербанки", 3490.0, 30, 5.8, 0.90, True),
+    ("VX-CAR45", 512340103, "VOLTIX", "Зарядные устройства", 1290.0, 25, 8.0, 0.93, False),
+    ("VX-CTL1", 512340203, "VOLTIX", "Кабели", 450.0, 20, 14.0, 0.95, False),
+    # CASEPRO: чехлы и защитные стёкла
+    ("CP-SIL15", 623450101, "CASEPRO", "Чехлы", 890.0, 35, 16.0, 0.88, False),
+    ("CP-MAG15", 623450102, "CASEPRO", "Чехлы", 1490.0, 32, 10.5, 0.87, True),
+    ("CP-BOOK", 623450103, "CASEPRO", "Чехлы", 1190.0, 30, 7.0, 0.86, False),
+    ("CP-ARM", 623450104, "CASEPRO", "Чехлы", 1790.0, 33, 5.5, 0.85, False),
+    ("CP-GL9H", 623450201, "CASEPRO", "Защитные стёкла", 450.0, 30, 22.0, 0.92, False),
+    ("CP-GLPR", 623450202, "CASEPRO", "Защитные стёкла", 690.0, 32, 13.0, 0.91, True),
+    ("CP-GLCAM", 623450203, "CASEPRO", "Защитные стёкла", 390.0, 25, 9.5, 0.93, False),
+    ("CP-GLMAT", 623450204, "CASEPRO", "Защитные стёкла", 590.0, 28, 8.0, 0.92, False),
+    # MAGHOLD: держатели, MagSafe-зарядки и повербанки
+    ("MH-VENT", 734560101, "MAGHOLD", "Держатели", 990.0, 30, 11.0, 0.92, False),
+    ("MH-DASH", 734560102, "MAGHOLD", "Держатели", 1290.0, 32, 8.5, 0.91, True),
+    ("MH-BIKE", 734560103, "MAGHOLD", "Держатели", 890.0, 28, 6.0, 0.90, False),
+    ("MH-QI15", 734560104, "MAGHOLD", "Держатели", 1890.0, 35, 7.2, 0.89, False),
+    ("MH-MSCH", 734560201, "MAGHOLD", "Зарядные устройства", 3190.0, 30, 5.0, 0.90, False),
+    ("MH-MSPB", 734560301, "MAGHOLD", "Повербанки", 3990.0, 32, 6.5, 0.89, False),
+    ("MH-MSPB2", 734560302, "MAGHOLD", "Повербанки", 4790.0, 35, 3.8, 0.88, False),
+    ("MH-CMAG", 734560204, "MAGHOLD", "Кабели", 790.0, 25, 9.0, 0.94, False),
 ]
 
 CATALOG_BY_NM = {item[1]: item for item in CATALOG}
@@ -79,7 +81,32 @@ def get_conn() -> sqlite3.Connection:
     return conn
 
 
+def _reset_db_if_stale() -> None:
+    """Удаляет старую базу, если в ней другой каталог (например, из прошлой версии проекта)."""
+    if not os.path.exists(DB_PATH):
+        return
+    stale = True
+    try:
+        c = sqlite3.connect(DB_PATH)
+        row = c.execute("SELECT value FROM meta WHERE key = 'catalog_version'").fetchone()
+        stale = not row or row[0] != CATALOG_VERSION
+        if not stale:
+            known = {item[2] for item in CATALOG}
+            brands = {r[0] for r in c.execute("SELECT DISTINCT brand FROM orders")}
+            stale = bool(brands - known)
+        c.close()
+    except Exception:
+        stale = True
+    if stale:
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            try:
+                os.remove(DB_PATH + suffix)
+            except FileNotFoundError:
+                pass
+
+
 def init_db() -> None:
+    _reset_db_if_stale()
     with _db_lock:
         conn = get_conn()
         cur = conn.cursor()
@@ -131,12 +158,18 @@ def init_db() -> None:
                 PRIMARY KEY (nmId, warehouseName)
             );
 
+            CREATE TABLE IF NOT EXISTS meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_orders_date ON orders(date);
             CREATE INDEX IF NOT EXISTS idx_orders_nm ON orders(nmId);
             CREATE INDEX IF NOT EXISTS idx_sales_date ON sales(date);
             CREATE INDEX IF NOT EXISTS idx_sales_nm ON sales(nmId);
             """
         )
+        cur.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('catalog_version', ?)", (CATALOG_VERSION,))
         conn.commit()
         conn.close()
 
