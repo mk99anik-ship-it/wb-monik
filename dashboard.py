@@ -1,5 +1,6 @@
 import os
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import plotly.graph_objects as go
@@ -112,10 +113,20 @@ st.markdown(
     .stButton > button, .stDownloadButton > button {{ background-color: {TILE}; border: 1px solid {BORDER}; color: {TEXT}; border-radius: 6px; }}
     .stButton > button:hover, .stDownloadButton > button:hover {{ border-color: {BLUE}; color: #FFFFFF; background-color: #222733; }}
     div[data-testid="stCheckbox"] {{ padding-top: 8px; }}
+    .wb-active-filter {{ font-size: 0.78rem; color: {MUTED}; padding-top: 6px; }}
+    .wb-active-filter b {{ color: {TEXT}; font-weight: 600; }}
     </style>
     """,
     unsafe_allow_html=True,
 )
+
+
+MSK = ZoneInfo("Europe/Moscow")
+FILTER_ALL = "Все"
+
+
+def now_msk() -> datetime:
+    return datetime.now(MSK).replace(tzinfo=None)
 
 
 def fmt_int(val) -> str:
@@ -174,7 +185,7 @@ PREV_LABEL = {"Сегодня": "Вчера", "7 дней": "Предыдущи�
 
 
 def get_date_from(label: str):
-    now = datetime.now()
+    now = now_msk()
     days = PERIODS[label]
     start = (now - timedelta(days=days - 1)).replace(hour=0, minute=0, second=0, microsecond=0)
     return start, days
@@ -211,28 +222,63 @@ subjects_all = sorted({row["subject"] for row in meta_rows})
 brands_all = sorted({row["brand"] for row in meta_rows})
 warehouses_all = sorted({row["warehouseName"] for row in meta_rows})
 
+if "filter_subject" not in st.session_state:
+    st.session_state.filter_subject = FILTER_ALL
+if "filter_brand" not in st.session_state:
+    st.session_state.filter_brand = FILTER_ALL
+pending_subject = st.session_state.pop("_pending_subject", None)
+pending_brand = st.session_state.pop("_pending_brand", None)
+if pending_subject is not None:
+    st.session_state.filter_subject = pending_subject
+if pending_brand is not None:
+    st.session_state.filter_brand = pending_brand
+if st.session_state.filter_subject not in ([FILTER_ALL] + subjects_all):
+    st.session_state.filter_subject = FILTER_ALL
+if st.session_state.filter_brand not in ([FILTER_ALL] + brands_all):
+    st.session_state.filter_brand = FILTER_ALL
+
 f1, f2, f3, f4, f5 = st.columns([1.0, 1.25, 1.15, 1.45, 1.65])
 with f1:
     period_label = st.selectbox("Период", list(PERIODS.keys()), index=1)
 with f2:
-    sel_subject = st.selectbox("Группа", ["Все"] + subjects_all)
+    sel_subject = st.selectbox("Группа", [FILTER_ALL] + subjects_all, key="filter_subject")
 with f3:
-    sel_brand = st.selectbox("Бренд", ["Все"] + brands_all)
+    sel_brand = st.selectbox("Бренд", [FILTER_ALL] + brands_all, key="filter_brand")
 with f4:
-    sel_warehouse = st.selectbox("Склад", ["Все"] + warehouses_all)
+    sel_warehouse = st.selectbox("Склад", [FILTER_ALL] + warehouses_all)
 with f5:
     search_query = st.text_input("Артикул / nmId", placeholder="Например, VX-GAN65 или 512340")
+
+
+def reset_group_brand():
+    st.session_state.filter_subject = FILTER_ALL
+    st.session_state.filter_brand = FILTER_ALL
+    st.session_state._treemap_sig = ()
+    st.session_state._tm_nonce = int(st.session_state.get("_tm_nonce", 0)) + 1
+
+
+if sel_subject != FILTER_ALL or sel_brand != FILTER_ALL:
+    chip_l, chip_r = st.columns([5.6, 0.9], vertical_alignment="center")
+    with chip_l:
+        parts = []
+        if sel_subject != FILTER_ALL:
+            parts.append(f"Группа: <b>{sel_subject}</b>")
+        if sel_brand != FILTER_ALL:
+            parts.append(f"Бренд: <b>{sel_brand}</b>")
+        st.markdown(f'<div class="wb-active-filter">{" · ".join(parts)}</div>', unsafe_allow_html=True)
+    with chip_r:
+        st.button("Сбросить", width="stretch", on_click=reset_group_brand)
 
 
 def apply_filters(df: pd.DataFrame) -> pd.DataFrame:
     if df.empty:
         return df
     out = df
-    if sel_subject != "Все":
+    if sel_subject != FILTER_ALL:
         out = out[out["subject"] == sel_subject]
-    if sel_brand != "Все":
+    if sel_brand != FILTER_ALL:
         out = out[out["brand"] == sel_brand]
-    if sel_warehouse != "Все":
+    if sel_warehouse != FILTER_ALL:
         out = out[out["warehouseName"] == sel_warehouse]
     q = search_query.strip().lower()
     if q:
@@ -291,6 +337,31 @@ def donut(labels, values, center_text, title, height, legend):
     return fig
 
 
+def apply_treemap_selection(event) -> None:
+    selection = getattr(event, "selection", None) or {}
+    points = list(selection.get("points") or [])
+    sig = tuple((p.get("id"), p.get("label"), p.get("parent")) for p in points)
+    prev = st.session_state.get("_treemap_sig")
+    if sig == prev:
+        return
+    st.session_state._treemap_sig = sig
+    if not points:
+        return
+    point = points[0]
+    label = str(point.get("label") or "")
+    parent = str(point.get("parent") or "")
+    point_id = str(point.get("id") or "")
+    if parent:
+        if label in subjects_all:
+            st.session_state._pending_subject = label
+            st.rerun()
+        return
+    brand = label if label in brands_all else point_id
+    if brand in brands_all:
+        st.session_state._pending_brand = brand
+        st.rerun()
+
+
 def render_dashboard():
     start_dt, period_days = get_date_from(period_label)
     prev_start = start_dt - timedelta(days=period_days)
@@ -327,9 +398,9 @@ def render_dashboard():
 
     last_ev = health.get("last_event_at", "")
     try:
-        last_dt = datetime.fromisoformat(last_ev) if last_ev else datetime.now()
+        last_dt = datetime.fromisoformat(last_ev) if last_ev else now_msk()
     except ValueError:
-        last_dt = datetime.now()
+        last_dt = now_msk()
 
     with overview_slot:
         # --- Ряд 1: KPI + дата ---
@@ -363,7 +434,7 @@ def render_dashboard():
             st.markdown(
                 f'<div class="tile date-tile"><div class="kpi-hint">Последнее событие API</div>'
                 f'<div class="date-big">{last_dt.strftime("%d.%m.%Y")}</div>'
-                f'<div class="kpi-sub">в <b>{last_dt.strftime("%H:%M:%S")}</b> · обновлено {datetime.now().strftime("%H:%M:%S")}</div></div>',
+                f'<div class="kpi-sub">в <b>{last_dt.strftime("%H:%M:%S")}</b> · обновлено {now_msk().strftime("%H:%M:%S")}</div></div>',
                 unsafe_allow_html=True,
             )
 
@@ -403,7 +474,12 @@ def render_dashboard():
                 ))
                 base_layout(fig_tm, 330, title=dict(text="Доля заказов по брендам и группам", x=0.5, y=0.96, font=dict(size=13, color=TEXT)),
                             margin=dict(l=8, r=8, t=44, b=8), separators=", ", uniformtext=dict(minsize=10, mode="hide"))
-                st.plotly_chart(fig_tm, width="stretch", config={"displayModeBar": False}, key="treemap")
+                tm_key = f"treemap_{int(st.session_state.get('_tm_nonce', 0))}"
+                tm_event = st.plotly_chart(
+                    fig_tm, width="stretch", config={"displayModeBar": False},
+                    key=tm_key, on_select="rerun", selection_mode="points",
+                )
+                apply_treemap_selection(tm_event)
 
         # --- Ряд 3: склады + динамика ---
         b1, b2 = st.columns([1, 1.35])
@@ -431,7 +507,7 @@ def render_dashboard():
                 with tc:
                     mode = st.radio("Единицы", ["В рублях", "В штуках"], horizontal=True, label_visibility="collapsed", key="chart_unit_mode")
                 freq = "h" if period_label == "Сегодня" else "D"
-                now = datetime.now()
+                now = now_msk()
                 end_b = now.replace(minute=0, second=0, microsecond=0) if freq == "h" else now.replace(hour=0, minute=0, second=0, microsecond=0)
                 idx = pd.date_range(start=start_dt, end=end_b, freq=freq)
 
@@ -505,7 +581,7 @@ def render_table(f_orders, f_sales, f_stocks, period_days):
             st.markdown(f'<div class="tile-title">Показатели по артикулам ({len(df)} SKU{note})</div>', unsafe_allow_html=True)
         with b:
             st.download_button("Скачать CSV", data=df.to_csv(index=False, sep=";").encode("utf-8-sig"),
-                               file_name=f"wb_sales_{datetime.now().strftime('%Y%m%d_%H%M')}.csv", mime="text/csv", width="stretch", key="csv_main")
+                               file_name=f"wb_sales_{now_msk().strftime('%Y%m%d_%H%M')}.csv", mime="text/csv", width="stretch", key="csv_main")
         st.dataframe(style_table(df), width="stretch", hide_index=True, height=490)
 
 
