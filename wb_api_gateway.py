@@ -7,6 +7,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from typing import Optional
+from zoneinfo import ZoneInfo
 
 import uvicorn
 from fastapi import FastAPI, Query
@@ -22,8 +23,9 @@ def _resolve_db_path() -> str:
 
 
 DB_PATH = _resolve_db_path()
-CATALOG_VERSION = "accessories-v2"
+CATALOG_VERSION = "accessories-v3"
 API_PORT = int(os.environ.get("API_PORT", "8000"))
+MSK = ZoneInfo("Europe/Moscow")
 
 WAREHOUSES = [
     "Коледино",
@@ -90,6 +92,9 @@ def _reset_db_if_stale() -> None:
         c = sqlite3.connect(DB_PATH)
         row = c.execute("SELECT value FROM meta WHERE key = 'catalog_version'").fetchone()
         stale = not row or row[0] != CATALOG_VERSION
+        if not stale:
+            tz_row = c.execute("SELECT value FROM meta WHERE key = 'timezone'").fetchone()
+            stale = not tz_row or tz_row[0] != "Europe/Moscow"
         if not stale:
             known = {item[2] for item in CATALOG}
             brands = {r[0] for r in c.execute("SELECT DISTINCT brand FROM orders")}
@@ -170,6 +175,7 @@ def init_db() -> None:
             """
         )
         cur.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('catalog_version', ?)", (CATALOG_VERSION,))
+        cur.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('timezone', ?)", ("Europe/Moscow",))
         conn.commit()
         conn.close()
 
@@ -180,6 +186,10 @@ def _make_srid() -> str:
 
 def _make_sale_id() -> str:
     return f"S{random.randint(1000000000, 9999999999)}"
+
+
+def now_msk() -> datetime:
+    return datetime.now(MSK).replace(tzinfo=None, microsecond=0)
 
 
 def _iso(dt: datetime) -> str:
@@ -196,7 +206,7 @@ def seed_if_empty() -> None:
             return
 
         rng = random.Random(42)
-        now = datetime.now().replace(microsecond=0)
+        now = now_msk()
         start_day = (now - timedelta(days=29)).replace(hour=0, minute=0, second=0)
 
         orders_rows = []
@@ -381,7 +391,7 @@ def _generate_live_events() -> None:
         if _stop_event.is_set():
             break
 
-        now = datetime.now().replace(microsecond=0)
+        now = now_msk()
         now_iso = _iso(now)
         n_events = random.choice([1, 1, 2])
 
